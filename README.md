@@ -56,6 +56,7 @@ SpotifyPlaylistLab/
 ├── splab.py              # メイン（対話型 CLI）
 ├── spotify_client.py     # Spotify API クライアント
 ├── seasonal.py           # seasonal の曲の選び方・タイトルの作り方
+├── deezer.py             # Deezer API（discover similar の似たアーティスト）
 ├── tests/                # python -m unittest discover -s tests
 ├── rules/
 │   ├── running.yaml      # generate 用ルール
@@ -101,7 +102,7 @@ python splab.py
 | `generate [名/all]` | お気に入りからルールでプレイリスト生成 |
 | `auto [名/all]` | Last.fm タグ検索でプレイリスト生成 |
 | `discover [N+/N-]` | お気に入りアーティストの未発見曲を検索 |
-| `discover similar [アーティスト/N+/N-]` | 似たアーティストの曲を検索 |
+| `discover similar [アーティスト/N+/N-]` | 似たアーティストの曲を検索（Deezer） |
 | `preview [名]` | 生成済みプレイリストの全曲を確認 |
 | `seasonal [オプション]` | 季節ごとの詩的なプレイリストを作成（[詳しく](#seasonal-コマンド季節ごとの詩的なプレイリスト)） |
 | `login` | フォロー一覧も読めるスコープでログインし直す |
@@ -275,7 +276,10 @@ splab> discover 2-       # 2曲以下のアーティスト（新規開拓向き�
 
 ### discover similar [アーティスト/N+/N-]
 
-Last.fm の類似アーティスト機能を使って、似たテイストの曲を探します。
+Deezer の「似たアーティスト」と、そのアーティストの人気曲を使って、似たテイストの曲を探します（Deezer の API はキーが要りません）。見つけた曲は Spotify で検索し、お気に入りに入っている曲は除きます。
+
+- アーティスト名を指定した時は、似たアーティスト 20 組 × 4 曲、それ以外は 1 組あたり 10 組 × 5 曲を探します。
+- Last.fm の API は 2026-12 から Pro 会員専用になったため、similar では Last.fm を使いません。
 
 ```
 splab> discover similar          # 3曲以上のアーティストの類似
@@ -285,7 +289,8 @@ splab> discover similar 1-       # 1曲以下のアーティストの類似
 ```
 
 - 対象アーティストが多い場合、自動的にランダムで最大30組（discover）/ 15組（similar）に絞ります
-- Last.fm のレート制限に達した場合、Spotify 検索にフォールバックします
+- discover（similar なし）は Last.fm を使います。Last.fm が使えない時（レート制限・Pro 会員が必要）は Spotify 検索にフォールバックします
+- Spotify の検索が制限された時は、それまでに見つけた曲で一覧を作ります
 
 ------------------------------------------------------------------------
 

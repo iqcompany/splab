@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
+import deezer
 import seasonal as seas
 from spotify_client import get_spotify_client, has_follow_scope, SpotifyAuthError, SpotifyRateLimitError
 
@@ -34,6 +35,7 @@ SEASONAL_LOCK_FILE = os.path.join(DATA_DIR, "seasonal.lock")
 sp = None
 user_id = None
 liked_tracks: list[dict] = []
+liked_loaded = False  # fetch か load をした（0 曲でも True）
 generated: dict[str, list[dict]] = {}  # プレイリスト名 -> 曲リスト
 
 
@@ -299,6 +301,11 @@ def _lastfm_get(method: str, **params) -> dict:
             text = raw.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
+        if "Pro Required" in body or '"error":33' in body:
+            # 2026-12 から、キーの持ち主が Last.fm Pro 会員でないと API を呼べない
+            _lastfm_blocked = True
+            print("  Last.fm: この API キーでは使えません（Last.fm Pro 会員が必要）。Last.fm を使わずに続けます。")
+            raise RateLimitError("Last.fm Pro required")
         _check_rate_limit(body)
         if e.code == 429:
             _lastfm_blocked = True
@@ -352,7 +359,7 @@ def _lastfm_track_info(artist: str, track: str) -> tuple[list[str], int]:
 
 def cmd_fetch():
     """お気に入りの曲を Spotify から取得."""
-    global liked_tracks
+    global liked_tracks, liked_loaded
     ensure_login()
 
     tracks = []
@@ -380,18 +387,20 @@ def cmd_fetch():
         print(f"  {len(tracks)} 曲取得済み...")
 
     liked_tracks = tracks
+    liked_loaded = True
     _save_tracks()
     print(f"合計 {len(tracks)} 曲を取得・保存しました。")
 
 
 def cmd_load():
     """保存済みの tracks.json を読み込む."""
-    global liked_tracks
+    global liked_tracks, liked_loaded
     if not os.path.exists(DATA_FILE):
         print(f"{DATA_FILE} が見つかりません。先に fetch を実行してください。")
         return
     with open(DATA_FILE, encoding="utf-8") as f:
         liked_tracks = json.load(f)
+    liked_loaded = True
     print(f"{len(liked_tracks)} 曲を読み込みました。")
 
 
@@ -754,18 +763,17 @@ def cmd_discover(args: str):
     """お気に入りアーティストの未発見曲 / 似たアーティストの曲を探す."""
     ensure_login()
 
-    if not LASTFM_API_KEY:
-        print("LASTFM_API_KEY が .env に設定されていません。")
-        return
-
     # サブコマンド判定
     parts = args.strip().split(maxsplit=1) if args else []
     subcmd = parts[0].lower() if parts else ""
     sub_args = parts[1] if len(parts) > 1 else ""
 
     if subcmd == "similar":
-        _discover_similar(sub_args)
+        _discover_similar(sub_args)  # Deezer を使うので Last.fm のキーは要らない
     else:
+        if not LASTFM_API_KEY:
+            print("LASTFM_API_KEY が .env に設定されていません。")
+            return
         _discover_tracks(args)
 
 
@@ -884,7 +892,12 @@ def _discover_tracks(args: str):
 
 def _discover_similar(args: str):
     """似たアーティストの曲を探す."""
-    liked_ids = {t["id"] for t in liked_tracks} if liked_tracks else set()
+    # お気に入りの曲を除くので、アーティスト名を指定した時も、先にお気に入りを読み込む
+    # （読み込んだ結果が 0 曲なら、除く曲がないだけなので、そのまま探す）
+    if not liked_loaded:
+        ensure_liked()
+        return
+    liked_ids = {t["id"] for t in liked_tracks}
 
     # 引数パターン:
     #   "Muse"     → そのアーティストの類似
@@ -944,97 +957,44 @@ def _discover_similar(args: str):
         print("対象アーティストがいません。")
         return
 
+    # 似たアーティストは Deezer で探す（Last.fm の API は Pro 会員専用になった）
+    single = len(source_artists) == 1
+    n_related = 20 if single else 10
+    per_artist = 4 if single else 5
+
     found_tracks = []
     seen_ids = set()
-    seen_similar = set()
+    seen_similar = {a.casefold() for a in source_artists}
 
-    lastfm_ok = True
     for src in source_artists:
         print(f"\n  {src} の類似アーティストを検索中...")
-
-        similar_artists = []
-        if lastfm_ok:
-            try:
-                data = _lastfm_get("artist.getSimilar", artist=src, limit=10)
-                similar_artists = data.get("similarartists", {}).get("artist", [])
-            except RateLimitError:
-                print(f"  Last.fm レート制限 - Spotify 検索に切り替えます")
-                lastfm_ok = False
-            except Exception:
-                pass
-
-        if not similar_artists:
-            # Last.fm が使えない場合は Spotify でアーティスト名検索
-            try:
-                results = sp.search(q=f"artist:{src}", type="track", limit=10)
-                for item in results.get("tracks", {}).get("items", []):
-                    if item["id"] not in seen_ids and item["id"] not in liked_ids:
-                        seen_ids.add(item["id"])
-                        found_tracks.append({
-                            "id": item["id"],
-                            "name": item["name"],
-                            "artist": ", ".join(a["name"] for a in item["artists"]),
-                            "album": item["album"]["name"],
-                            "uri": item["uri"],
-                            "duration_ms": item.get("duration_ms", 0),
-                        })
-                        time.sleep(0.2)
-            except Exception:
-                pass
+        try:
+            found_src, candidates = deezer.similar_tracks(
+                src, n_related=n_related, per_artist=per_artist, exclude_artists=seen_similar)
+        except Exception as e:
+            print(f"    Deezer で調べられませんでした: {e}")
+            continue
+        if not found_src:
+            print("    Deezer にアーティストが見つかりませんでした。")
             continue
 
-        for sa in similar_artists:
-            sa_name = sa.get("name", "")
-            if sa_name.lower() in seen_similar:
-                continue
-            seen_similar.add(sa_name.lower())
-
-            tracks = []
-            if lastfm_ok:
-                try:
-                    td = _lastfm_get("artist.getTopTracks", artist=sa_name, limit=5)
-                    tracks = td.get("toptracks", {}).get("track", [])
-                except RateLimitError:
-                    print(f"  Last.fm レート制限 - Spotify 検索に切り替えます")
-                    lastfm_ok = False
-                except Exception:
-                    pass
-
-            if not tracks:
-                try:
-                    results = sp.search(q=f"artist:{sa_name}", type="track", limit=5)
-                    for item in results.get("tracks", {}).get("items", []):
-                        if item["id"] not in seen_ids and item["id"] not in liked_ids:
-                            seen_ids.add(item["id"])
-                            found_tracks.append({
-                                "id": item["id"],
-                                "name": item["name"],
-                                "artist": ", ".join(a["name"] for a in item["artists"]),
-                                "album": item["album"]["name"],
-                                "uri": item["uri"],
-                                "duration_ms": item.get("duration_ms", 0),
-                            })
-                    time.sleep(0.2)
-                except Exception:
-                    pass
-                continue
-
-            added = 0
-            for lt in tracks:
-                lt_name = lt.get("name", "")
-                track = _spotify_search_track(sa_name, lt_name)
+        counts: dict[str, int] = {}
+        try:
+            for c in candidates:
+                track = _spotify_search_track(c["artist"], c["name"])
+                time.sleep(0.2)
                 if not track or track["id"] in seen_ids or track["id"] in liked_ids:
-                    time.sleep(0.2)
                     continue
-
                 seen_ids.add(track["id"])
                 found_tracks.append(track)
-                added += 1
-                time.sleep(0.2)
-
-            if added > 0:
-                print(f"    {sa_name}: {added} 曲")
-            time.sleep(0.3)
+                counts[c["related"]] = counts.get(c["related"], 0) + 1
+        except SpotifyRateLimitError as e:
+            print(f"\n  Spotify の検索が制限されたので、ここまでで止めます: {e}")
+            for name, n in counts.items():
+                print(f"    {name}: {n} 曲")
+            break
+        for name, n in counts.items():
+            print(f"    {name}: {n} 曲")
 
     generated[playlist_name] = found_tracks
 
@@ -1076,9 +1036,19 @@ def _spotify_search_track(artist: str, track_name: str) -> dict | None:
             }
     except SpotifyRateLimitError:
         raise  # 呼び出し元に伝播
-    except Exception:
-        pass
+    except Exception as e:
+        if _is_spotify_rate_limited(e):
+            # 短い待ちのリトライを使い切った 429 も、見つからなかった扱いにせず止める
+            raise SpotifyRateLimitError(f"Spotify rate limit: {e}") from e
     return None
+
+
+def _is_spotify_rate_limited(e: Exception) -> bool:
+    """spotipy / requests の例外が、Spotify の 429 によるものか."""
+    if getattr(e, "http_status", None) == 429:
+        return True
+    text = str(e)
+    return "429" in text and ("Too Many" in text or "too many" in text or "rate" in text.lower())
 
 
 def cmd_auto(args: str):
