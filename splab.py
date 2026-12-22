@@ -889,7 +889,10 @@ def _discover_tracks(args: str):
 
 def _discover_similar(args: str):
     """似たアーティストの曲を探す."""
-    liked_ids = {t["id"] for t in liked_tracks} if liked_tracks else set()
+    # お気に入りの曲を除くので、アーティスト名を指定した時も、先にお気に入りが要る
+    if not ensure_liked():
+        return
+    liked_ids = {t["id"] for t in liked_tracks}
 
     # 引数パターン:
     #   "Muse"     → そのアーティストの類似
@@ -910,8 +913,6 @@ def _discover_similar(args: str):
         source_artists = [args]
         playlist_name = f"Similar: {args}"
     else:
-        if not ensure_liked():
-            return
         artist_count: dict[str, int] = {}
         for t in liked_tracks:
             for a in t["artist"].split(", "):
@@ -1028,9 +1029,19 @@ def _spotify_search_track(artist: str, track_name: str) -> dict | None:
             }
     except SpotifyRateLimitError:
         raise  # 呼び出し元に伝播
-    except Exception:
-        pass
+    except Exception as e:
+        if _is_spotify_rate_limited(e):
+            # 短い待ちのリトライを使い切った 429 も、見つからなかった扱いにせず止める
+            raise SpotifyRateLimitError(f"Spotify rate limit: {e}") from e
     return None
+
+
+def _is_spotify_rate_limited(e: Exception) -> bool:
+    """spotipy / requests の例外が、Spotify の 429 によるものか."""
+    if getattr(e, "http_status", None) == 429:
+        return True
+    text = str(e)
+    return "429" in text and ("Too Many" in text or "too many" in text or "rate" in text.lower())
 
 
 def cmd_auto(args: str):
