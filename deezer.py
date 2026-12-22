@@ -18,7 +18,8 @@ def _fetch(path: str, **params) -> dict:
     url = BASE + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": "splab"})
+    # Accept-Language がないと、アーティスト名がカタカナ（ミューズ など）で返り、Spotify で見つからない
+    req = urllib.request.Request(url, headers={"User-Agent": "splab", "Accept-Language": "en"})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     if isinstance(data, dict) and "error" in data:
@@ -48,6 +49,45 @@ def top_tracks(artist_id: int, limit: int = 5, fetch=_fetch) -> list[dict]:
     return fetch(f"artist/{artist_id}/top", limit=limit).get("data", [])[:limit]
 
 
+def artist_radio(artist_id: int, limit: int = 25, fetch=_fetch) -> list[dict]:
+    """そのアーティストと、似たアーティストの曲を混ぜた一覧（Deezer のアーティストラジオ）."""
+    return fetch(f"artist/{artist_id}/radio", limit=limit).get("data", [])[:limit]
+
+
+def track_title(t: dict) -> str:
+    return t.get("title_short") or t.get("title", "")
+
+
+def track_artist(t: dict) -> str:
+    return (t.get("artist") or {}).get("name", "")
+
+
+class ArtistCache:
+    """名前 → Deezer のアーティスト を覚えておく（同じアーティストを何度も検索しない）."""
+
+    def __init__(self, fetch=_fetch):
+        self.fetch = fetch
+        self._cache: dict[str, dict | None] = {}
+
+    def find(self, name: str) -> dict | None:
+        key = name.casefold()
+        if key not in self._cache:
+            try:
+                self._cache[key] = find_artist(name, fetch=self.fetch)
+            except Exception:
+                self._cache[key] = None
+        return self._cache[key]
+
+    def top_titles(self, name: str, limit: int = 10) -> list[str]:
+        a = self.find(name)
+        if not a:
+            return []
+        try:
+            return [x for x in (track_title(t) for t in top_tracks(a["id"], limit=limit, fetch=self.fetch)) if x]
+        except Exception:
+            return []
+
+
 def similar_tracks(name: str, n_related: int = 10, per_artist: int = 5,
                    exclude_artists: set[str] | None = None,
                    fetch=_fetch, sleep: float = 0.1) -> tuple[dict | None, list[dict]]:
@@ -71,7 +111,7 @@ def similar_tracks(name: str, n_related: int = 10, per_artist: int = 5,
         except Exception:
             continue
         for t in tracks:
-            title = t.get("title_short") or t.get("title", "")
+            title = track_title(t)
             if title:
                 out.append({"artist": ra_name, "name": title, "related": ra_name})
         if sleep:
