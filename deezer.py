@@ -55,7 +55,8 @@ def artist_radio(artist_id: int, limit: int = 25, fetch=_fetch) -> list[dict]:
 
 
 def track_title(t: dict) -> str:
-    return t.get("title_short") or t.get("title", "")
+    """曲名. リミックスなどの別バージョンを原曲と同じ名前にしないよう、版の表記を含む title を使う."""
+    return t.get("title") or t.get("title_short", "")
 
 
 def track_artist(t: dict) -> str:

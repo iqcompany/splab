@@ -33,7 +33,8 @@ class DeezerTest(unittest.TestCase):
         exclude = {"src"}
         src, tracks = deezer.similar_tracks("Src", exclude_artists=exclude, fetch=f, sleep=0)
         self.assertEqual(src["id"], 1)
-        self.assertEqual([(t["artist"], t["name"]) for t in tracks], [("IVE", "Love Dive"), ("ITZY", "Wannabe")])
+        self.assertEqual([(t["artist"], t["name"]) for t in tracks],
+                         [("IVE", "Love Dive (Remix)"), ("ITZY", "Wannabe")])
         self.assertNotIn("artist/11/top", f.calls)
         self.assertEqual(exclude, {"src", "ive", "itzy"})
 

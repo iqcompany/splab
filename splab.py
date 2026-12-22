@@ -1390,8 +1390,9 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
         for pos, dt in enumerate(_dz(deezer.artist_radio, a["id"], limit=25)):
             ra = deezer.track_artist(dt)
             score = max(0.2, 1.0 - pos * 0.03)
-            if ra.casefold() == artist.casefold():
-                score *= 0.5  # 種と同じアーティストの曲は、少し下げる
+            same = (dt.get("artist") or {}).get("id") == a["id"] or ra.casefold() == artist.casefold()
+            if same:
+                score *= 0.5  # 種と同じアーティストの曲は、少し下げる（名前の表記が違っても id で比べる）
             add(ra, deezer.track_title(dt), score, f"{artist} に似た曲")
         time.sleep(0.1)
 
