@@ -56,7 +56,7 @@ SpotifyPlaylistLab/
 ├── splab.py              # メイン（対話型 CLI）
 ├── spotify_client.py     # Spotify API クライアント
 ├── seasonal.py           # seasonal の曲の選び方・タイトルの作り方
-├── deezer.py             # Deezer API（discover similar の似たアーティスト）
+├── deezer.py             # Deezer API（discover・seasonal のおすすめ）
 ├── tests/                # python -m unittest discover -s tests
 ├── rules/
 │   ├── running.yaml      # generate 用ルール
@@ -262,7 +262,7 @@ limit: 50
 ## discover コマンド
 
 お気に入りアーティストの未発見曲や、似たアーティストの曲を探すコマンドです。
-Last.fm API を使って類似アーティストを検索し、Spotify で曲を見つけます。
+Deezer の API（キー不要）で人気曲や似たアーティストを探し、Spotify で曲を見つけます。
 
 ### discover [N+/N-]
 
@@ -289,7 +289,7 @@ splab> discover similar 1-       # 1曲以下のアーティストの類似
 ```
 
 - 対象アーティストが多い場合、自動的にランダムで最大30組（discover）/ 15組（similar）に絞ります
-- discover（similar なし）は Last.fm を使います。Last.fm が使えない時（レート制限・Pro 会員が必要）は Spotify 検索にフォールバックします
+- discover（similar なし）も、アーティストの人気曲を Deezer で探します
 - Spotify の検索が制限された時は、それまでに見つけた曲で一覧を作ります
 
 ------------------------------------------------------------------------
@@ -316,11 +316,11 @@ python splab.py seasonal --yes       # 対話なしで作る（cron 用）
 | お気に入り: 最近追加した曲 | 20 | 前回の実行から（初回は 90 日以内）お気に入りに追加した曲。新しい順 |
 | お気に入り: 最近リリースされた曲 | 15 | リリースから 180 日以内の曲 |
 | お気に入り: 最近フォローしたアーティストの曲 | 15 | 最近フォローした（または、初めてお気に入りに入れた）アーティストの曲 |
-| おすすめ（お気に入りにない曲） | 50 | 上で選んだ曲に似た曲（Last.fm `track.getSimilar`）、最近フォローしたアーティストの人気曲、似ているアーティストの人気曲。同じアーティストは 2 曲まで |
+| おすすめ（お気に入りにない曲） | 50 | 最近フォローしたアーティストの人気曲、上で選んだ曲のアーティストのアーティストラジオ（似た曲を混ぜた一覧）、似ているアーティストの人気曲（どれも Deezer）。同じアーティストは 2 曲まで |
 
 - ある枠の曲が足りない時は、ほかの枠の残りで埋めます。
 - お気に入りとおすすめは、交互に並べます。
-- Spotify の recommendations / audio-features API は新しいアプリでは使えないため、おすすめと雰囲気の判定は Last.fm で行います。
+- Spotify の recommendations / audio-features API は新しいアプリでは使えないため、おすすめは Deezer、雰囲気の判定は Last.fm のタグで行います（Last.fm の API は 2026-12 から Pro 会員専用なので、いまは新しい曲のタグが取れず、取ってあるタグだけで判定します）。
 
 ### オプション
 

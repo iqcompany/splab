@@ -56,3 +56,95 @@ class DiscoverSimilarTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeasonalRecommendationsTest(unittest.TestCase):
+    def test_uses_deezer_and_skips_liked(self):
+        liked = [{"id": "L", "name": "Liked Song", "artist": "Seed"}]
+        fav = [{"id": "L", "name": "Liked Song", "artist": "Seed"}]
+
+        class FakeCache:
+            def __init__(self, *a, **k):
+                pass
+
+            def find(self, name):
+                return {"id": 1, "name": name}
+
+            def top_titles(self, name, limit=10):
+                return ["Hit"] if name == "Followed" else []
+
+        radio = [{"title": "Liked Song", "artist": {"name": "Seed"}},
+                 {"title": "Other", "artist": {"name": "Friend"}}]
+
+        def search(artist, name):
+            return {"id": f"{artist}-{name}", "name": name, "artist": artist, "uri": f"spotify:track:{name}"}
+
+        with mock.patch.object(splab, "liked_tracks", liked), \
+                mock.patch.object(splab.deezer, "ArtistCache", FakeCache), \
+                mock.patch.object(splab.deezer, "artist_radio", return_value=radio), \
+                mock.patch.object(splab.deezer, "related_artists", return_value=[]), \
+                mock.patch.object(splab, "_spotify_search_track", side_effect=search), \
+                mock.patch.object(splab.time, "sleep"):
+            out = splab._seasonal_recommendations(fav, {"Followed"}, 5)
+        names = [t["name"] for t in out]
+        self.assertIn("Hit", names)
+        self.assertIn("Other", names)
+        self.assertNotIn("Liked Song", names)
+        self.assertTrue(all(t["_source"] == "rec" for t in out))
+
+
+class DiscoverTracksTest(unittest.TestCase):
+    def test_uses_deezer_top_tracks(self):
+        liked = [{"id": f"l{i}", "name": f"L{i}", "artist": "Muse"} for i in range(3)]
+
+        class FakeCache:
+            def __init__(self, *a, **k):
+                pass
+
+            def top_titles(self, name, limit=10):
+                return ["L0", "New One"]
+
+        def search(artist, name):
+            return {"id": "n1", "name": name, "artist": artist, "uri": "spotify:track:n1"}
+
+        with mock.patch.object(splab, "liked_tracks", liked), \
+                mock.patch.object(splab, "generated", {}), \
+                mock.patch.object(splab.deezer, "ArtistCache", FakeCache), \
+                mock.patch.object(splab, "_spotify_search_track", side_effect=search) as st, \
+                mock.patch.object(splab.time, "sleep"):
+            splab._discover_tracks("3+")
+            self.assertEqual([t["name"] for t in splab.generated["Discover: My Artists"]], ["New One"])
+            st.assert_called_once_with("Muse", "New One")
+
+
+class SeasonalRadioScoreTest(unittest.TestCase):
+    def test_same_artist_by_id_is_halved_even_if_name_differs(self):
+        liked = [{"id": "L", "name": "x", "artist": "Muse"}]
+
+        class FakeCache:
+            def __init__(self, *a, **k):
+                pass
+
+            def find(self, name):
+                return {"id": 705, "name": name}
+
+            def top_titles(self, name, limit=10):
+                return []
+
+        # 種と同じアーティスト（表記違い）が先頭、似たアーティストが2番目
+        radio = [{"title": "Own", "artist": {"id": 705, "name": "MUSE (UK)"}},
+                 {"title": "Friend Song", "artist": {"id": 9, "name": "Placebo"}}]
+        searched = []
+
+        def search(artist, name):
+            searched.append(name)
+            return {"id": name, "name": name, "artist": artist, "uri": f"spotify:track:{name}"}
+
+        with mock.patch.object(splab, "liked_tracks", liked), \
+                mock.patch.object(splab.deezer, "ArtistCache", FakeCache), \
+                mock.patch.object(splab.deezer, "artist_radio", return_value=radio), \
+                mock.patch.object(splab.deezer, "related_artists", return_value=[]), \
+                mock.patch.object(splab, "_spotify_search_track", side_effect=search), \
+                mock.patch.object(splab.time, "sleep"):
+            splab._seasonal_recommendations(liked, set(), 1)
+        self.assertEqual(searched, ["Friend Song"])

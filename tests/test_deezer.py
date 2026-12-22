@@ -33,7 +33,8 @@ class DeezerTest(unittest.TestCase):
         exclude = {"src"}
         src, tracks = deezer.similar_tracks("Src", exclude_artists=exclude, fetch=f, sleep=0)
         self.assertEqual(src["id"], 1)
-        self.assertEqual([(t["artist"], t["name"]) for t in tracks], [("IVE", "Love Dive"), ("ITZY", "Wannabe")])
+        self.assertEqual([(t["artist"], t["name"]) for t in tracks],
+                         [("IVE", "Love Dive (Remix)"), ("ITZY", "Wannabe")])
         self.assertNotIn("artist/11/top", f.calls)
         self.assertEqual(exclude, {"src", "ive", "itzy"})
 
@@ -45,3 +46,23 @@ class DeezerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtistCacheTest(unittest.TestCase):
+    def test_find_is_cached_and_errors_are_none(self):
+        calls = []
+
+        def fetch(path, **params):
+            calls.append(path)
+            if params.get("q") == "boom":
+                raise OSError("net")
+            if path == "search/artist":
+                return {"data": [{"id": 7, "name": params["q"]}]}
+            return {"data": [{"title": "A", "title_short": "A"}, {"title": ""}]}
+
+        c = deezer.ArtistCache(fetch=fetch)
+        self.assertEqual(c.find("Muse")["id"], 7)
+        self.assertEqual(c.find("muse")["id"], 7)
+        self.assertEqual(calls.count("search/artist"), 1)
+        self.assertIsNone(c.find("boom"))
+        self.assertEqual(c.top_titles("Muse"), ["A"])

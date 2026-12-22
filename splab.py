@@ -769,11 +769,8 @@ def cmd_discover(args: str):
     sub_args = parts[1] if len(parts) > 1 else ""
 
     if subcmd == "similar":
-        _discover_similar(sub_args)  # Deezer を使うので Last.fm のキーは要らない
+        _discover_similar(sub_args)
     else:
-        if not LASTFM_API_KEY:
-            print("LASTFM_API_KEY が .env に設定されていません。")
-            return
         _discover_tracks(args)
 
 
@@ -830,53 +827,36 @@ def _discover_tracks(args: str):
     found_tracks = []
     seen_ids = set()
 
+    artists_dz = deezer.ArtistCache()
     for artist in target_artists:
-        try:
-            data = _lastfm_get("artist.getTopTracks", artist=artist, limit=10)
-            tracks = data.get("toptracks", {}).get("track", [])
-        except RateLimitError:
-            print(f"\n  Last.fm レート制限 - Spotify 直接検索に切り替えます")
-            # Last.fm が使えない場合は Spotify で検索
-            try:
-                results = sp.search(q=f"artist:{artist}", type="track", limit=10)
-                items = results.get("tracks", {}).get("items", [])
-                for item in items:
-                    if item["id"] not in liked_ids and item["id"] not in seen_ids:
-                        seen_ids.add(item["id"])
-                        found_tracks.append({
-                            "id": item["id"],
-                            "name": item["name"],
-                            "artist": ", ".join(a["name"] for a in item["artists"]),
-                            "album": item["album"]["name"],
-                            "uri": item["uri"],
-                            "duration_ms": item.get("duration_ms", 0),
-                        })
-                        time.sleep(0.2)
-            except Exception:
-                pass
-            continue
-        except Exception:
-            tracks = []
+        # 人気曲は Deezer で探す（Last.fm の API は Pro 会員専用になった）
+        tracks = [{"name": n} for n in artists_dz.top_titles(artist, limit=10)]
+        if not tracks:
+            print(f"    {artist}: Deezer に見つかりませんでした")
 
         new_count = 0
-        for lt in tracks:
-            lt_name = lt.get("name", "")
-            key = f"{artist.lower()}|{lt_name.lower()}"
-            if key in liked_keys:
-                continue
+        try:
+            for lt in tracks:
+                lt_name = lt.get("name", "")
+                key = f"{artist.lower()}|{lt_name.lower()}"
+                if key in liked_keys:
+                    continue
 
-            track = _spotify_search_track(artist, lt_name)
-            if not track or track["id"] in liked_ids or track["id"] in seen_ids:
+                track = _spotify_search_track(artist, lt_name)
+                if not track or track["id"] in liked_ids or track["id"] in seen_ids:
+                    time.sleep(0.2)
+                    continue
+
+                seen_ids.add(track["id"])
+                found_tracks.append(track)
+                new_count += 1
                 time.sleep(0.2)
-                continue
-
-            seen_ids.add(track["id"])
-            found_tracks.append(track)
-            new_count += 1
-            time.sleep(0.2)
-
-        if new_count > 0:
-            print(f"    {artist}: {new_count} 曲発見")
+        except SpotifyRateLimitError as e:
+            print(f"\n  Spotify の検索が制限されたので、ここまでで止めます: {e}")
+            break
+        finally:
+            if new_count > 0:
+                print(f"    {artist}: {new_count} 曲発見")
         time.sleep(0.3)  # アーティスト間の間隔
 
     playlist_name = "Discover: My Artists"
@@ -1347,7 +1327,7 @@ def _enrich_some(tracks: list[dict], limit: int = 60) -> int:
 def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str], n: int,
                               per_artist: int | None = None,
                               taken: dict[str, int] | None = None) -> list[dict]:
-    """お気に入りにまだ入っていない、おすすめの曲を n 曲探す（Last.fm の類似曲・類似アーティスト）.
+    """お気に入りにまだ入っていない、おすすめの曲を n 曲探す（Deezer の人気曲・アーティストラジオ・似たアーティスト）.
 
     favorites: 似た曲を探す種（プレイリストに入れるお気に入りか、それが空の時はプールの曲）.
     per_artist: 同じアーティストの上限。taken（プレイリストに入れるお気に入りの、アーティストごとの曲数）と合わせて数える.
@@ -1371,9 +1351,7 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
             out.append(c)
         return out
 
-    if n <= 0 or not LASTFM_API_KEY:
-        if n > 0:
-            print("  LASTFM_API_KEY がないため、おすすめの曲は探せません。")
+    if n <= 0:
         return []
     liked_ids = {t["id"] for t in liked_tracks}
     liked_keys = {seas.track_key(seas.primary_artist(t), t["name"]) for t in liked_tracks}
@@ -1386,38 +1364,49 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
         c = cands.setdefault(k, {"artist": artist, "name": name, "score": 0.0, "why": source})
         c["score"] += score
 
-    try:
-        # 1) 最近フォローした（好きになった）アーティストの人気曲で、まだお気に入りにないもの
-        for artist in list(followed_artists)[:15]:
-            data = _lastfm_get("artist.getTopTracks", artist=artist, limit=8)
-            for rank, lt in enumerate(data.get("toptracks", {}).get("track", [])):
-                add(artist, lt.get("name", ""), 1.5 - rank * 0.1, f"{artist} の人気曲")
-            time.sleep(0.2)
+    # Last.fm の API は Pro 会員専用になったので、Deezer で探す（キー不要）
+    dz = deezer.ArtistCache()
 
-        # 2) 選んだお気に入りの、似ている曲
-        seeds = favorites[:]
-        random.Random(len(seeds)).shuffle(seeds)
-        for t in seeds[:25]:
-            data = _lastfm_get("track.getSimilar", artist=seas.primary_artist(t), track=t["name"], limit=15)
-            for lt in data.get("similartracks", {}).get("track", []):
-                a = (lt.get("artist") or {}).get("name", "")
-                add(a, lt.get("name", ""), float(lt.get("match", 0) or 0), f"{t['name']} に似た曲")
-            time.sleep(0.2)
+    def _dz(call, *args, **kw) -> list[dict]:
+        try:
+            return call(*args, **kw)
+        except Exception:
+            return []
 
-        # 3) 足りなければ、似ているアーティストの人気曲
-        if len(_eligible(seas.rank_candidates(cands, liked_keys))) < n * 2:
-            seed_artists = list(dict.fromkeys(seas.primary_artist(t) for t in seeds))[:10]
-            for artist in seed_artists:
-                data = _lastfm_get("artist.getSimilar", artist=artist, limit=6)
-                for sa in data.get("similarartists", {}).get("artist", []):
-                    sa_name = sa.get("name", "")
-                    td = _lastfm_get("artist.getTopTracks", artist=sa_name, limit=3)
-                    for lt in td.get("toptracks", {}).get("track", []):
-                        add(sa_name, lt.get("name", ""), 0.5 * float(sa.get("match", 0) or 0),
-                            f"{artist} に似たアーティスト")
-                    time.sleep(0.2)
-    except RateLimitError:
-        print("  Last.fm のレート制限に達したので、ここまでの候補で選びます。")
+    # 1) 最近フォローした（好きになった）アーティストの人気曲で、まだお気に入りにないもの
+    for artist in list(followed_artists)[:15]:
+        for rank, title in enumerate(dz.top_titles(artist, limit=8)):
+            add(artist, title, 1.5 - rank * 0.1, f"{artist} の人気曲")
+        time.sleep(0.1)
+
+    # 2) 選んだお気に入りのアーティストの、アーティストラジオ（似た曲を混ぜた一覧）
+    seeds = favorites[:]
+    random.Random(len(seeds)).shuffle(seeds)
+    seed_artists = list(dict.fromkeys(seas.primary_artist(t) for t in seeds))
+    for artist in seed_artists[:12]:
+        a = dz.find(artist)
+        if not a:
+            continue
+        for pos, dt in enumerate(_dz(deezer.artist_radio, a["id"], limit=25)):
+            ra = deezer.track_artist(dt)
+            score = max(0.2, 1.0 - pos * 0.03)
+            same = (dt.get("artist") or {}).get("id") == a["id"] or ra.casefold() == artist.casefold()
+            if same:
+                score *= 0.5  # 種と同じアーティストの曲は、少し下げる（名前の表記が違っても id で比べる）
+            add(ra, deezer.track_title(dt), score, f"{artist} に似た曲")
+        time.sleep(0.1)
+
+    # 3) 足りなければ、似ているアーティストの人気曲
+    if len(_eligible(seas.rank_candidates(cands, liked_keys))) < n * 2:
+        for artist in seed_artists[:10]:
+            a = dz.find(artist)
+            if not a:
+                continue
+            for i, sa in enumerate(_dz(deezer.related_artists, a["id"], limit=6)):
+                sa_name = sa.get("name", "")
+                for dt in _dz(deezer.top_tracks, sa["id"], limit=3):
+                    add(sa_name, deezer.track_title(dt), 0.5 * (1.0 - i * 0.1), f"{artist} に似たアーティスト")
+                time.sleep(0.1)
 
     ranked = seas.rank_candidates(cands, liked_keys)
     print(f"  おすすめの候補: {len(ranked)} 曲 → Spotify で探します")
