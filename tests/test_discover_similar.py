@@ -7,10 +7,27 @@ import splab
 
 
 class DiscoverSimilarTest(unittest.TestCase):
-    def test_needs_liked_tracks_even_with_artist_name(self):
+    def test_needs_liked_loaded_even_with_artist_name(self):
         with mock.patch.object(splab, "liked_tracks", []), \
+                mock.patch.object(splab, "liked_loaded", False), \
                 mock.patch.object(splab.deezer, "similar_tracks") as st:
             splab._discover_similar("Baby DONT Cry")
+        st.assert_not_called()
+
+    def test_artist_name_works_with_zero_liked(self):
+        with mock.patch.object(splab, "liked_tracks", []), \
+                mock.patch.object(splab, "liked_loaded", True), \
+                mock.patch.object(splab, "generated", {}), \
+                mock.patch.object(splab.deezer, "similar_tracks", return_value=({"id": 1}, [])) as st:
+            splab._discover_similar("Baby DONT Cry")
+            st.assert_called_once()
+            self.assertEqual(splab.generated["Similar: Baby DONT Cry"], [])
+
+    def test_number_mode_needs_liked_tracks(self):
+        with mock.patch.object(splab, "liked_tracks", []), \
+                mock.patch.object(splab, "liked_loaded", True), \
+                mock.patch.object(splab.deezer, "similar_tracks") as st:
+            splab._discover_similar("3+")
         st.assert_not_called()
 
     def test_stops_on_exhausted_429(self):
@@ -21,6 +38,7 @@ class DiscoverSimilarTest(unittest.TestCase):
         search = mock.Mock(side_effect=[{"tracks": {"items": [item]}},
                                         spotipy.SpotifyException(429, -1, "too many requests")])
         with mock.patch.object(splab, "liked_tracks", liked), \
+                mock.patch.object(splab, "liked_loaded", True), \
                 mock.patch.object(splab, "generated", {}), \
                 mock.patch.object(splab, "sp", mock.Mock(search=search)), \
                 mock.patch.object(splab.time, "sleep"), \

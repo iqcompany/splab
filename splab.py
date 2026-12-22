@@ -35,6 +35,7 @@ SEASONAL_LOCK_FILE = os.path.join(DATA_DIR, "seasonal.lock")
 sp = None
 user_id = None
 liked_tracks: list[dict] = []
+liked_loaded = False  # fetch か load をした（0 曲でも True）
 generated: dict[str, list[dict]] = {}  # プレイリスト名 -> 曲リスト
 
 
@@ -358,7 +359,7 @@ def _lastfm_track_info(artist: str, track: str) -> tuple[list[str], int]:
 
 def cmd_fetch():
     """お気に入りの曲を Spotify から取得."""
-    global liked_tracks
+    global liked_tracks, liked_loaded
     ensure_login()
 
     tracks = []
@@ -386,18 +387,20 @@ def cmd_fetch():
         print(f"  {len(tracks)} 曲取得済み...")
 
     liked_tracks = tracks
+    liked_loaded = True
     _save_tracks()
     print(f"合計 {len(tracks)} 曲を取得・保存しました。")
 
 
 def cmd_load():
     """保存済みの tracks.json を読み込む."""
-    global liked_tracks
+    global liked_tracks, liked_loaded
     if not os.path.exists(DATA_FILE):
         print(f"{DATA_FILE} が見つかりません。先に fetch を実行してください。")
         return
     with open(DATA_FILE, encoding="utf-8") as f:
         liked_tracks = json.load(f)
+    liked_loaded = True
     print(f"{len(liked_tracks)} 曲を読み込みました。")
 
 
@@ -889,8 +892,10 @@ def _discover_tracks(args: str):
 
 def _discover_similar(args: str):
     """似たアーティストの曲を探す."""
-    # お気に入りの曲を除くので、アーティスト名を指定した時も、先にお気に入りが要る
-    if not ensure_liked():
+    # お気に入りの曲を除くので、アーティスト名を指定した時も、先にお気に入りを読み込む
+    # （読み込んだ結果が 0 曲なら、除く曲がないだけなので、そのまま探す）
+    if not liked_loaded:
+        ensure_liked()
         return
     liked_ids = {t["id"] for t in liked_tracks}
 
@@ -913,6 +918,8 @@ def _discover_similar(args: str):
         source_artists = [args]
         playlist_name = f"Similar: {args}"
     else:
+        if not ensure_liked():
+            return
         artist_count: dict[str, int] = {}
         for t in liked_tracks:
             for a in t["artist"].split(", "):
