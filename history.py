@@ -16,6 +16,9 @@ HEARD_MS = 30_000
 _FILE_RE = re.compile(r"Streaming_History_(Audio|Video)_.*\.json$")
 # (feat. X) [ft. X] (with X) は同じ曲とみなす。Remix・Live などの版の表記は残す（別の曲とみなす）
 _FEAT_RE = re.compile(r"\s*[(\[](?:feat\.?|ft\.?|featuring|with)(?=[\s.])[^)\]]*[)\]]", re.I)
+# 括弧のない「Song feat. B」. 後ろの版の表記（「 - Remix」「(Live)」など）の手前までを外す。
+# 「A Feat of Strength」のような曲名を削らないよう、feat・ft は「.」が付く時だけにする
+_BARE_FEAT_RE = re.compile(r"\s+(?:-\s+)?(?:feat\.|ft\.|featuring\s)\s*.+?(?=\s+-\s|\s*[(\[]|$)", re.I)
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"'})
 
 
@@ -26,7 +29,8 @@ def _norm(s: str) -> str:
 
 def song_key(artist: str, name: str) -> str:
     """同じ曲かを比べるキー（大文字小文字・引用符の形・feat. の有無の違いを無視する）."""
-    return f"{_norm(artist)}|{_norm(_FEAT_RE.sub('', name) or name)}"
+    base = _BARE_FEAT_RE.sub("", _FEAT_RE.sub("", name))
+    return f"{_norm(artist)}|{_norm(base if base.strip() else name)}"
 
 
 def read_records(path: str) -> list[dict]:

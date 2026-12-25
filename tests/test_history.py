@@ -24,6 +24,19 @@ class HistoryTest(unittest.TestCase):
         self.assertNotEqual(k("A", "Love (Remix)"), k("A", "Love"))
         self.assertNotEqual(k("A", "Love (Without You)"), k("A", "Love"))
 
+    def test_song_key_bare_feat(self):
+        k = history.song_key
+        for n in ("Song feat. B", "Song ft. B & C", "Song Featuring B", "Song - feat. B", "Song (feat. B)"):
+            self.assertEqual(k("A", n), k("A", "Song"), n)
+        self.assertEqual(k("A", "Song feat. B - Remix"), k("A", "Song - Remix"))
+        self.assertEqual(k("A", "Song feat. B (Live)"), k("A", "Song (Live)"))
+        self.assertNotEqual(k("A", "Song feat. B (Live)"), k("A", "Song"))
+        self.assertNotEqual(k("A", "A Feat of Strength"), k("A", "A"))
+        h = history.Heard(history.summarize([rec("Song feat. B")]))
+        for n in ("Song", "Song (feat. B)"):
+            self.assertTrue(h.has_track({"id": "other", "artist": "IVE", "name": n}))
+        self.assertFalse(h.has_track({"id": "other", "artist": "IVE", "name": "Song feat. B - Remix"}))
+
     def test_summarize_dedups_and_drops_private_fields(self):
         podcast = {"ts": "2026-01-01T00:00:00Z", "ms_played": 99999, "spotify_track_uri": None}
         d = history.summarize([rec(), rec(), rec(ms=1000, ts="2026-02-01T00:00:00Z"), podcast])
