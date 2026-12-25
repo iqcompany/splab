@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 data/tracks.json
+data/play_history.json
 .cache
 data/seasonal_state.json
 data/seasonal_plan.json
