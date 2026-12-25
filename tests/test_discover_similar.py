@@ -5,6 +5,17 @@ import spotipy
 
 import splab
 
+# 手元の再生履歴（data/play_history.json）でテストの結果が変わらないようにする
+_no_history = mock.patch.object(splab, "HISTORY_FILE", "tests/no_such_history.json")
+
+
+def setUpModule():
+    _no_history.start()
+
+
+def tearDownModule():
+    _no_history.stop()
+
 
 class DiscoverSimilarTest(unittest.TestCase):
     def test_needs_liked_loaded_even_with_artist_name(self):

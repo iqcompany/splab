@@ -56,6 +56,7 @@ SpotifyPlaylistLab/
 ├── splab.py              # メイン（対話型 CLI）
 ├── spotify_client.py     # Spotify API クライアント
 ├── seasonal.py           # seasonal の曲の選び方・タイトルの作り方
+├── history.py            # 再生履歴の読み込み・聴いた曲の判定
 ├── deezer.py             # Deezer API（discover・seasonal のおすすめ）
 ├── tests/                # python -m unittest discover -s tests
 ├── rules/
@@ -71,6 +72,7 @@ SpotifyPlaylistLab/
 │       └── relax.yaml
 ├── data/
 │   ├── tracks.json       # 取得したお気に入り曲データ
+│   ├── play_history.json # 再生履歴を曲ごとにまとめたもの
 │   ├── seasonal_state.json  # seasonal の実行記録・フォロー一覧の記録
 │   └── seasonal_plan.json   # seasonal で最後に作った（作る予定の）一覧
 └── .env                  # API 認証情報
@@ -103,6 +105,7 @@ python splab.py
 | `auto [名/all]` | Last.fm タグ検索でプレイリスト生成 |
 | `discover [N+/N-]` | お気に入りアーティストの未発見曲を検索 |
 | `discover similar [アーティスト/N+/N-]` | 似たアーティストの曲を検索（Deezer） |
+| `history [パス]` | Spotify の再生履歴を読み込む（[詳しく](#聴いた曲をおすすめから外す再生履歴)） |
 | `preview [名]` | 生成済みプレイリストの全曲を確認 |
 | `seasonal [オプション]` | 季節ごとの詩的なプレイリストを作成（[詳しく](#seasonal-コマンド季節ごとの詩的なプレイリスト)） |
 | `login` | フォロー一覧も読めるスコープでログインし直す |
@@ -294,6 +297,27 @@ splab> discover similar 1-       # 1曲以下のアーティストの類似
 
 ------------------------------------------------------------------------
 
+## 聴いた曲をおすすめから外す（再生履歴）
+
+Spotify の再生履歴を読み込むと、`discover`・`discover similar`・`seasonal` のおすすめから、聴いたことのある曲を外します。
+
+1. [Spotify のプライバシー設定](https://www.spotify.com/account/privacy/) で「Extended streaming history」（拡張ストリーミング履歴）を請求し、届いた zip をダウンロードします。
+2. zip か、展開したフォルダを読み込みます。
+
+```
+splab> history /path/to/my_spotify_data.zip   # 読み込む
+splab> history                                # 読み込んだ期間と曲数を見る
+python splab.py history /path/to/my_spotify_data   # 対話なしでも使える
+```
+
+- 30 秒以上再生したことがある曲を「聴いた曲」とみなします。30 秒未満で飛ばしただけの曲は外しません。
+- ID が違っても、アーティストと曲名が同じなら同じ曲とみなします（`feat.` の有無の違いは無視します）。Remix・Live などの別バージョンは、別の曲とみなします。
+- 聴いた曲も入れたい時は、`discover --include-heard`・`seasonal --include-heard` のように付けます。
+- 履歴は自動では増えません。新しい履歴をもらったら、もう一度読み込みます（前の内容と入れ替わります）。
+- `data/play_history.json` には、曲ごとの回数・時間・最後に聴いた日時だけを保存します（元のデータにある IP アドレスなどは保存しません）。Git には入りません。
+
+------------------------------------------------------------------------
+
 ## seasonal コマンド（季節ごとの詩的なプレイリスト）
 
 数か月ごとに、その季節の「いま好きな曲」と「まだお気に入りに入れていないおすすめの曲」を混ぜた、約 100 曲のプレイリストを作ります。タイトルは、季節（JST の日付）と曲の雰囲気（Last.fm のタグ）から作ります（例: `Amber & Afterglow`、`Disco in the Dusk`、`Starlight in Slow Motion`）。
@@ -336,6 +360,7 @@ python splab.py seasonal --yes       # 対話なしで作る（cron 用）
 | `--max-per-artist N` | 同じアーティストの曲数の上限（デフォルト 7、0 で上限なし。お気に入りとおすすめを合わせて数える） |
 | `--no-fetch` | お気に入りを取り直さず、`data/tracks.json` を使う |
 | `--from-plan` | 曲を選び直さず、`--dry-run` で保存した一覧（`data/seasonal_plan.json`）のまま作る。Spotify の検索を使わない（同じ季節の一覧だけ） |
+| `--include-heard` | 再生履歴で聴いたことのある曲も、おすすめに入れる |
 | `--no-season-tag` | タイトルの後ろに季節の印（🍂26 など）を付けない |
 | `--force` | 同じ季節にもう作っていても、もう1つ作る |
 

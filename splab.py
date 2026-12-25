@@ -11,6 +11,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import yaml
 from dotenv import load_dotenv
 
 import deezer
+import history as hist
 import seasonal as seas
 from spotify_client import get_spotify_client, has_follow_scope, SpotifyAuthError, SpotifyRateLimitError
 
@@ -27,6 +29,7 @@ LASTFM_API_KEY = os.environ.get("LASTFM_API_KEY", "")
 DATA_DIR = "data"
 DATA_FILE = os.path.join(DATA_DIR, "tracks.json")
 RULES_DIR = "rules"
+HISTORY_FILE = os.path.join(DATA_DIR, "play_history.json")
 SEASONAL_STATE_FILE = os.path.join(DATA_DIR, "seasonal_state.json")
 SEASONAL_PLAN_FILE = os.path.join(DATA_DIR, "seasonal_plan.json")
 SEASONAL_LOCK_FILE = os.path.join(DATA_DIR, "seasonal.lock")
@@ -759,9 +762,50 @@ def cmd_apply(args: str):
     print("\nSpotify への反映が完了しました！")
 
 
+def cmd_history(args: str) -> int:
+    """Spotify の再生履歴を読み込む（引数なしなら、読み込んだ内容を表示）. 戻り値は終了コード."""
+    path = args.strip()
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "'\"":
+        path = path[1:-1]
+    if path:
+        try:
+            data = hist.summarize(hist.read_records(path))
+        except (OSError, ValueError, zipfile.BadZipFile) as e:
+            print(f"再生履歴を読めませんでした: {e}")
+            return 1
+        if not data["tracks"]:
+            print("再生履歴に曲がありません。")
+            return 1
+        _save_json(HISTORY_FILE, data)
+        print(f"再生履歴を {HISTORY_FILE} に保存しました。")
+    else:
+        data = _load_json(HISTORY_FILE, {})
+        if not data.get("tracks"):
+            print("再生履歴はまだありません。history <my_spotify_data のフォルダか zip> で読み込めます。")
+            return 0
+    print(f"  期間: {data['first'][:10]} 〜 {data['last'][:10]}（UTC）")
+    print(f"  聴いた曲: {len(hist.Heard(data).ids)} 曲（30 秒以上再生した曲。discover と seasonal のおすすめから外します）")
+    return 0
+
+
+def _load_heard(include_heard: bool = False) -> hist.Heard:
+    """おすすめから外す、聴いた曲（履歴を読み込んでいない時と、--include-heard の時は空）."""
+    if include_heard:
+        return hist.Heard()
+    heard = hist.Heard(_load_json(HISTORY_FILE, {}))
+    if heard:
+        print(f"  再生履歴で聴いたことのある {len(heard.ids)} 曲を外します（--include-heard で外さない）")
+    return heard
+
+
 def cmd_discover(args: str):
     """お気に入りアーティストの未発見曲 / 似たアーティストの曲を探す."""
     ensure_login()
+
+    toks = (args or "").split()
+    include_heard = "--include-heard" in toks
+    if include_heard:
+        args = " ".join(t for t in toks if t != "--include-heard")
 
     # サブコマンド判定
     parts = args.strip().split(maxsplit=1) if args else []
@@ -769,12 +813,12 @@ def cmd_discover(args: str):
     sub_args = parts[1] if len(parts) > 1 else ""
 
     if subcmd == "similar":
-        _discover_similar(sub_args)
+        _discover_similar(sub_args, include_heard)
     else:
-        _discover_tracks(args)
+        _discover_tracks(args, include_heard)
 
 
-def _discover_tracks(args: str):
+def _discover_tracks(args: str, include_heard: bool = False):
     """お気に入りアーティストの未発見曲を探す."""
     if not ensure_liked():
         return
@@ -824,26 +868,35 @@ def _discover_tracks(args: str):
     liked_ids = {t["id"] for t in liked_tracks}
     liked_keys = {f"{t['artist'].split(', ')[0].lower()}|{t['name'].lower()}" for t in liked_tracks}
 
+    heard = _load_heard(include_heard)
+    # よく聴くアーティストは人気曲の上位をほとんど聴いているので、履歴がある時は候補を多めに取る
+    max_search = 10
+    n_titles = 50 if heard else max_search
+
     found_tracks = []
     seen_ids = set()
 
     artists_dz = deezer.ArtistCache()
     for artist in target_artists:
         # 人気曲は Deezer で探す（Last.fm の API は Pro 会員専用になった）
-        tracks = [{"name": n} for n in artists_dz.top_titles(artist, limit=10)]
+        tracks = [{"name": n} for n in artists_dz.top_titles(artist, limit=n_titles)]
         if not tracks:
             print(f"    {artist}: Deezer に見つかりませんでした")
 
-        new_count = 0
+        new_count = searched = 0
         try:
             for lt in tracks:
                 lt_name = lt.get("name", "")
                 key = f"{artist.lower()}|{lt_name.lower()}"
-                if key in liked_keys:
+                if key in liked_keys or heard.has_song(artist, lt_name):
                     continue
+                if searched >= max_search:
+                    break  # 検索の回数は、履歴がない時と同じ数までにする（検索しすぎると制限される）
 
+                searched += 1
                 track = _spotify_search_track(artist, lt_name)
-                if not track or track["id"] in liked_ids or track["id"] in seen_ids:
+                if (not track or track["id"] in liked_ids or track["id"] in seen_ids
+                        or heard.has_track(track)):
                     time.sleep(0.2)
                     continue
 
@@ -870,7 +923,7 @@ def _discover_tracks(args: str):
     print(f"\napply '{playlist_name}' で Spotify に反映できます。")
 
 
-def _discover_similar(args: str):
+def _discover_similar(args: str, include_heard: bool = False):
     """似たアーティストの曲を探す."""
     # お気に入りの曲を除くので、アーティスト名を指定した時も、先にお気に入りを読み込む
     # （読み込んだ結果が 0 曲なら、除く曲がないだけなので、そのまま探す）
@@ -941,6 +994,7 @@ def _discover_similar(args: str):
     single = len(source_artists) == 1
     n_related = 20 if single else 10
     per_artist = 4 if single else 5
+    heard = _load_heard(include_heard)
 
     found_tracks = []
     seen_ids = set()
@@ -961,9 +1015,12 @@ def _discover_similar(args: str):
         counts: dict[str, int] = {}
         try:
             for c in candidates:
+                if heard.has_song(c["artist"], c["name"]):
+                    continue
                 track = _spotify_search_track(c["artist"], c["name"])
                 time.sleep(0.2)
-                if not track or track["id"] in seen_ids or track["id"] in liked_ids:
+                if (not track or track["id"] in seen_ids or track["id"] in liked_ids
+                        or heard.has_track(track)):
                     continue
                 seen_ids.add(track["id"])
                 found_tracks.append(track)
@@ -1326,11 +1383,13 @@ def _enrich_some(tracks: list[dict], limit: int = 60) -> int:
 
 def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str], n: int,
                               per_artist: int | None = None,
-                              taken: dict[str, int] | None = None) -> list[dict]:
+                              taken: dict[str, int] | None = None,
+                              include_heard: bool = False) -> list[dict]:
     """お気に入りにまだ入っていない、おすすめの曲を n 曲探す（Deezer の人気曲・アーティストラジオ・似たアーティスト）.
 
     favorites: 似た曲を探す種（プレイリストに入れるお気に入りか、それが空の時はプールの曲）.
     per_artist: 同じアーティストの上限。taken（プレイリストに入れるお気に入りの、アーティストごとの曲数）と合わせて数える.
+    include_heard: 再生履歴で聴いたことのある曲も、おすすめに入れる.
     """
     per = dict(taken or {})
 
@@ -1355,10 +1414,11 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
         return []
     liked_ids = {t["id"] for t in liked_tracks}
     liked_keys = {seas.track_key(seas.primary_artist(t), t["name"]) for t in liked_tracks}
+    heard = _load_heard(include_heard)
     cands: dict[str, dict] = {}
 
     def add(artist: str, name: str, score: float, source: str):
-        if not artist or not name:
+        if not artist or not name or heard.has_song(artist, name):
             return
         k = seas.track_key(artist, name)
         c = cands.setdefault(k, {"artist": artist, "name": name, "score": 0.0, "why": source})
@@ -1419,7 +1479,7 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
             continue
         track = _spotify_search_track(c["artist"], c["name"])
         time.sleep(0.15)
-        if not track or track["id"] in liked_ids or track["id"] in seen:
+        if not track or track["id"] in liked_ids or track["id"] in seen or heard.has_track(track):
             continue
         if seas.track_key(seas.primary_artist(track), track["name"]) in liked_keys:
             continue
@@ -1434,7 +1494,7 @@ def _seasonal_recommendations(favorites: list[dict], followed_artists: set[str],
 
 def _parse_seasonal_args(args: str) -> dict:
     opts = dict(SEASONAL_DEFAULTS, yes=False, dry_run=False, force=False, fetch=True, name=None,
-                from_plan=False, season_tag=True)
+                from_plan=False, season_tag=True, include_heard=False)
     toks = shlex.split(args or "")
     i = 0
     while i < len(toks):
@@ -1450,6 +1510,8 @@ def _parse_seasonal_args(args: str) -> dict:
             opts["fetch"] = False
         elif tok == "--from-plan":
             opts["from_plan"] = True
+        elif tok == "--include-heard":
+            opts["include_heard"] = True
         elif tok == "--no-season-tag":
             opts["season_tag"] = False
         elif tok in ("--size", "--days", "--release-days", "--max-per-artist") and val is not None:
@@ -1546,7 +1608,8 @@ def _seasonal_select(opts: dict, state: dict, runs: list, last: dict | None,
         seeds = random.Random(skey).sample(liked_tracks, min(25, len(liked_tracks)))
         print("  期間内のお気に入りがないため、お気に入り全体から選んだ曲をもとにおすすめを探します。")
     recs = _seasonal_recommendations(seeds, artist_set, size - len(favorites),
-                                     per_artist=cap, taken=seas.artist_counts(favorites))
+                                     per_artist=cap, taken=seas.artist_counts(favorites),
+                                     include_heard=opts["include_heard"])
     if len(favorites) + len(recs) < size:
         # おすすめが足りない分は、まだ選んでいないお気に入りで埋める（先頭の選び方は変わらない）
         # おすすめに入った曲も数に入れて、アーティストの上限を超えないようにする
@@ -1771,10 +1834,13 @@ def cmd_help():
                      N+ : お気に入りN曲以上のアーティストの類似
                      N- : お気に入りN曲以下のアーティストの類似
                      省略時: 3曲以上のアーティストの類似
+                     (discover はどちらも、--include-heard で聴いた曲も入れる)
+  history [パス]     Spotify の再生履歴（フォルダか zip）を読み込む
+                     (聴いた曲を discover と seasonal のおすすめから外す)
   preview [名]       生成済みプレイリスト確認
 
   seasonal [--yes] [--dry-run] [--size N] [--fav-ratio R] [--days N] [--name 名]
-           [--max-per-artist N] [--from-plan] [--no-season-tag]
+           [--max-per-artist N] [--from-plan] [--no-season-tag] [--include-heard]
                      季節ごとの詩的なプレイリストを作る
                      (最近追加・最近リリース・最近フォローのお気に入り + おすすめ)
   login              フォロー一覧も読めるスコープでログインし直す
@@ -1800,6 +1866,7 @@ COMMANDS = {
     "generate": cmd_generate,
     "auto": cmd_auto,
     "discover": cmd_discover,
+    "history": cmd_history,
     "preview": cmd_preview,
     "apply": cmd_apply,
     "seasonal": cmd_seasonal,
@@ -1817,10 +1884,12 @@ def run_cli(argv: list[str]) -> int:
             if os.path.exists(DATA_FILE):
                 cmd_load()
             return cmd_seasonal(rest, interactive=False)
+        if cmd == "history":
+            return cmd_history(" ".join(argv[1:]))
         if cmd == "login":
             cmd_login()
             return 0
-        print(f"不明なコマンド: {cmd}（対話なしで使えるのは seasonal・login）")
+        print(f"不明なコマンド: {cmd}（対話なしで使えるのは seasonal・history・login）")
         return 1
     except SpotifyAuthError as e:
         print(f"Spotify にログインできません: {e}")
