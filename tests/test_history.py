@@ -40,8 +40,17 @@ class HistoryTest(unittest.TestCase):
     def test_song_key_keeps_version_next_to_feat(self):
         k = history.song_key
         self.assertEqual(k("A", "Song (feat. B - Live)"), k("A", "Song - Live"))
-        for n in ("Song (feat. B - Live)", "Song (feat. B Remix)", "Song feat. B Remix", "Song [with B] (Live)"):
+        for n in ("Song (feat. B - Live)", "Song (feat. B Remix)", "Song feat. B Remix", "Song [with B] (Live)",
+                  "Song feat. B – Sped Up", "Song feat. B — Sped Up", "Song (feat. B – Sped Up)",
+                  "Song feat. B Sped Up", "Song (feat. B Remix 2024)", "Song (feat. B Live at Wembley)"):
             self.assertNotEqual(k("A", n), k("A", "Song"), n)
+        self.assertEqual(k("A", "Song feat. B – Sped Up"), k("A", "Song - Sped Up"))
+
+    def test_song_key_guest_name_with_version_word(self):
+        k = history.song_key
+        for n in ("Song (feat. Sir Mix-A-Lot)", "Song feat. Sir Mix-A-Lot", "Song (feat. Little Mix)",
+                  "Song (feat. Live Band)"):
+            self.assertEqual(k("A", n), k("A", "Song"), n)
 
     def test_summarize_dedups_and_drops_private_fields(self):
         podcast = {"ts": "2026-01-01T00:00:00Z", "ms_played": 99999, "spotify_track_uri": None}

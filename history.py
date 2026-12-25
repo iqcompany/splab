@@ -19,18 +19,22 @@ _FILE_RE = re.compile(r"Streaming_History_(Audio|Video)_.*\.json$")
 _FEAT_RE = re.compile(r"\s*[(\[](?:feat\.?|ft\.?|featuring|with)(?=[\s.])([^)\]]*?)(\s-\s[^)\]]*)?[)\]]")
 # 括弧なし: Song feat. X。「A Feat of Strength」のような曲名を削らないよう、feat・ft は「.」が付く時だけにする
 _BARE_FEAT_RE = re.compile(r"\s+(?:-\s+)?(?:feat\.|ft\.|featuring\s)\s*(.+?)(?=\s+-\s|\s*[(\[]|$)()")
-# 客演の名前と版の表記が区切りなしで続く時（feat. X Remix など）は、別の曲とみなして削らない
-_VERSION_RE = re.compile(r"\b(?:remix|mix|live|ver|version|edit|acoustic|instrumental|remaster(?:ed)?|demo)\b")
+# 客演の名前と版の表記が区切りなしで続く時（feat. X Remix など）は、別の曲とみなして削らない。
+# 客演の名前（Sir Mix-A-Lot・Little Mix など）と取り違えないよう、最後に付く時だけにする
+_VERSION_RE = re.compile(
+    r"\b(?:(?:remix|(?<!little )mix|live|ver\.?|version|edit|acoustic|instrumental|remaster(?:ed)?|demo"
+    r"|sped up|slowed(?: down)?(?: ?(?:\+|&|and) ?reverb)?|nightcore)(?: \d{4})?|live (?:at|from|in) .+)$")
+_DASH_RE = re.compile(r"\s[‐‑–—―−]\s")  # 前後に空白がある、いろいろな形のダッシュ
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"'})
 
 
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKC", s).translate(_QUOTES)
-    return " ".join(s.casefold().split())
+    return " ".join(_DASH_RE.sub(" - ", s).casefold().split())
 
 
 def _drop_feat(m: re.Match) -> str:
-    return m.group(0) if _VERSION_RE.search(m.group(1)) else (m.group(2) or "")
+    return m.group(0) if _VERSION_RE.search(m.group(1).strip()) else (m.group(2) or "")
 
 
 def song_key(artist: str, name: str) -> str:
